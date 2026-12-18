@@ -1,0 +1,29 @@
+[tools]
+node = "24.20.0"
+
+[env]
+PORT = "{{ get_env(name='PORT', default='3000') }}"
+
+[tasks.install]
+description = "Installe les dépendances npm (versions figées par package-lock.json)"
+run = "npm ci --no-audit --no-fund || npm install --no-audit --no-fund"
+
+[tasks.start]
+description = "Démarre le serveur sur 127.0.0.1:$PORT"
+run = "node server/index.js"
+
+[tasks.dev]
+description = "Démarre le serveur et le relance à chaque modification"
+run = "node --watch-path=server --watch-path=public --watch-path=shared server/index.js"
+
+[tasks.tunnel]
+description = "Expose le serveur local via ngrok (ngrok doit être installé et authentifié)"
+run = "ngrok http 127.0.0.1:$PORT"
+
+[tasks.test]
+description = "Lance les tests unitaires"
+run = "node --test test/*.test.js"
+
+[tasks.clean]
+description = "Supprime les données des parties sauvegardées"
+run = "rm -rf data"
