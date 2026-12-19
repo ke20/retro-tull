@@ -2,9 +2,9 @@
 import { store, socket, cmd, isHost, person } from './store.js';
 import { Avatar } from './ui.js';
 import { sound } from './sound.js';
-import { MAP, WORLD, WEAPONS, PICKUPS, ARENA, VEHICLES } from '/shared/arena-map.js';
-import { groundCanvas, drawBuildings, styleOf, grade } from './arena-render.js';
-import { drawPed, drawVehicle, drawProp, drawSmoke, drawFire, featIcon, easeOut, MODELS, CAR_PAINTS, PED_SCALE, playerLook, pedLook, isHex } from './arena-sprites.js';
+import { MAP, WORLD, CITY, WEAPONS, PICKUPS, ARENA, VEHICLES, isWater } from '/shared/arena-map.js';
+import { groundCanvas, drawBuildings, styleOf, grade, drawSea, drawRocks, GROUND_PAD } from './arena-render.js';
+import { drawPed, drawVehicle, drawProp, drawSmoke, drawFire, featIcon, easeOut, MODELS, CAR_PAINTS, PED_SCALE, playerLook, pedLook, officerLook, isHex } from './arena-sprites.js';
 import { sfx, place, preloadSamples } from './arena-audio.js';
 import { ArenaFx } from './arena-fx.js';
 import { t } from './i18n.js';
@@ -20,11 +20,17 @@ function miniMap() {
   c.width = WORLD.w / 8;
   c.height = WORLD.h / 8;
   const g = c.getContext('2d');
-  g.drawImage(groundCanvas(), 0, 0, c.width, c.height);
+  g.fillStyle = '#1d5f7a';
+  g.fillRect(0, 0, c.width, c.height);
+  g.scale(1 / 8, 1 / 8);
+  g.translate(-WORLD.x0, -WORLD.y0);
+  g.drawImage(groundCanvas(), -GROUND_PAD, -GROUND_PAD);
   for (const b of MAP.buildings) {
     g.fillStyle = styleOf(b).base;
-    g.fillRect(b.x / 8, b.y / 8, b.w / 8, b.h / 8);
+    g.fillRect(b.x, b.y, b.w, b.h);
   }
+  g.fillStyle = '#56534e';
+  for (const r of MAP.rocks) g.fillRect(r.x - r.r, r.y - r.r, r.r * 2, r.r * 2);
   miniCanvas = c;
   return c;
 }
@@ -51,6 +57,7 @@ export const ArenaGame = {
     const view = new Map(); // player id -> rendered { x, y, a }
     const carViews = new Map(); // traffic car id -> rendered { x, y, a, model, color }
     const pedViews = new Map(); // pedestrian id -> rendered { x, y, a, look }
+    const offViews = new Map(); // police officer id -> rendered { x, y, a, look }
     const fx = new ArenaFx();
     const SMOOTH_KEY = 'retro.arena.smooth';
     const smoothRender = ref(false);
@@ -71,6 +78,7 @@ export const ArenaGame = {
     let lastSent = '';
     let sendTimer = 0;
     let lastWeapon = 'pistol';
+    let lastWanted = 0;
     // Effects run on their own clock, slowed down for a moment when I am knocked out.
     let slowOffset = 0;
     const fxNow = () => performance.now() - slowOffset;
@@ -91,6 +99,52 @@ export const ArenaGame = {
       if (!force && s === lastSent) return;
       lastSent = s;
       socket.emit('arena.input', { ...input });
+    }
+
+    // ---------- mouse: aim with the pointer, hold the left button to shoot ----------
+    // While the pointer is over the game, the player faces it; up / down walk toward it or away, left / right step aside.
+    const mouse = { on: false, x: 0, y: 0, sentAt: 0, view: null };
+    function onMouseMove(e) {
+      const r = canvas.value.getBoundingClientRect();
+      mouse.x = e.clientX - r.left;
+      mouse.y = e.clientY - r.top;
+      mouse.on = true;
+    }
+    function onMouseLeave() {
+      mouse.on = false;
+      if (input.f) {
+        input.f = false;
+        send();
+      }
+    }
+    function onMouseButton(e, down) {
+      if (e.button !== 0 || !playing.value) return;
+      e.preventDefault();
+      mouse.on = true;
+      if (input.f !== down) {
+        input.f = down;
+        send();
+      }
+    }
+    const mouseDown = (e) => onMouseButton(e, true);
+    const mouseUp = (e) => onMouseButton(e, false);
+    /** Aim angle from my position to the pointer, sent at most 20 times a second. */
+    function updateAim(meView, onFoot, now) {
+      if (!mouse.on || !onFoot || !mouse.view) {
+        if ('ma' in input) {
+          delete input.ma;
+          send();
+        }
+        return null;
+      }
+      const { cam, css } = mouse.view;
+      const a = Math.round(Math.atan2(cam.y + mouse.y / css - meView.y, cam.x + mouse.x / css - meView.x) * 100) / 100;
+      if (input.ma !== a && now - mouse.sentAt > 50) {
+        input.ma = a;
+        mouse.sentAt = now;
+        send();
+      }
+      return a;
     }
     function onKey(e, down) {
       const k = KEYS[e.code];
@@ -118,15 +172,23 @@ export const ArenaGame = {
         view,
         cars: carViews,
         peds: pedViews,
+        officers: offViews,
         lookOfPlayer,
         wrecks: s.wrecks || [],
-        weaponOf: (id) => s.players.find((p) => p.id === id)?.w,
+        weaponOf: (id) => s.players.find((p) => p.id === id)?.w || 'pistol', // officers carry a pistol
         me: me ? view.get(me.id) : null,
       });
       playSounds(s, me, events);
       readFeed(s);
       if (me && me.w !== lastWeapon && me.w !== 'pistol' && !me.car) sound.fanfare();
       if (me) lastWeapon = me.w;
+      // New star: the police is after me.
+      if (me && me.wn > lastWanted) {
+        hud.banner = t('arena.wanted');
+        clearTimeout(bannerTimer);
+        bannerTimer = setTimeout(() => (hud.banner = ''), 2600);
+      }
+      lastWanted = me?.wn || 0;
     }
 
     /** Sounds heard from my position: shots, explosions, knock-outs, horns, sirens, my engine and tyres. */
@@ -153,6 +215,9 @@ export const ArenaGame = {
         } else if (e.type === 'boom') {
           const { vol, pan } = at(e.x, e.y, 1800);
           sfx.boom(vol, pan);
+        } else if (e.type === 'splash') {
+          const { vol, pan } = at(e.x, e.y, 1000);
+          sfx.splash(vol, pan);
         } else if (e.type === 'ko') {
           const mine = e.victim === myId.value;
           const { vol, pan } = mine ? { vol: 1, pan: 0 } : at(e.x, e.y, 900);
@@ -229,7 +294,7 @@ export const ArenaGame = {
           key: `${f.at}:${f.v}`,
           killer: f.k && f.k !== f.v ? { name: person(f.k).name, color: nameColor(f.k) } : null,
           victim: { name: person(f.v).name, color: nameColor(f.v) },
-          icon: featIcon(f.how === 'traffic' || f.how === 'car' || f.how === 'boom' ? f.how : WEAPONS[f.how] ? f.how : 'boom'),
+          icon: featIcon(['traffic', 'car', 'boom', 'water', 'arrest', 'police'].includes(f.how) ? f.how : WEAPONS[f.how] ? f.how : 'boom'),
           how: f.how,
         }));
     }
@@ -278,6 +343,31 @@ export const ArenaGame = {
       drawSmoke(g, nose[0], nose[1], tSec, burning ? 1.2 : (1 - ratio) * 0.9, v.id || 1, burning || ratio <= 0.34);
       if (burning) drawFire(g, nose[0], nose[1], tSec, 0.75, (v.id || 1) + 3, m.L * 0.7, m.W);
     }
+    /** Foam trail behind a jet ski: two white lines opening backwards, and churned water at the stern. */
+    function drawWake(g, v, power, tSec) {
+      const c = Math.cos(v.a);
+      const s = Math.sin(v.a);
+      const back = (d, side) => [v.x - c * d - s * side, v.y - s * d + c * side];
+      g.save();
+      g.lineCap = 'round';
+      for (const side of [-1, 1]) {
+        g.strokeStyle = `rgba(240,252,255,${0.55 * power})`;
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(...back(18, side * 8));
+        for (let d = 30; d <= 150; d += 15) g.lineTo(...back(d, side * (8 + d * 0.35) + Math.sin(tSec * 9 + d) * 2));
+        g.stroke();
+      }
+      g.fillStyle = `rgba(240,252,255,${0.5 * power})`;
+      for (let i = 0; i < 6; i++) {
+        const [x, y] = back(26 + i * 7, Math.sin(tSec * 20 + i * 2) * 5);
+        g.beginPath();
+        g.arc(x, y, 5 - i * 0.6, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
     // Broken street furniture, from the server: prop id -> { age (s), a }.
     const HYDRANT_S = ARENA.hydrantMs / 1000;
     function brokenProps() {
@@ -325,23 +415,28 @@ export const ArenaGame = {
         vv.walk += vv.moving ? dt * p.sp * 0.055 : 0;
       }
       const me = snap.players.find((p) => p.id === myId.value);
-      const mv = (me && view.get(me.id)) || { x: WORLD.w / 2, y: WORLD.h / 2 };
+      const mv = (me && view.get(me.id)) || { x: CITY.w / 2, y: CITY.h / 2 };
+      // Mouse aim: my player turns at once on screen, without waiting for the server.
+      const aimA = me ? updateAim(mv, me.al && !me.car, now) : null;
+      if (aimA !== null) mv.a = aimA;
       let css = Math.max(0.55, Math.min(1.3, box.width / 1100));
       if (me?.car) css *= 0.82;
       if (deadAt) css *= 1 + 0.18 * easeOut((now - deadAt) / 700);
       const s = css * k;
-      const cam = { x: mv.x - lw / 2 / s, y: mv.y - lh / 2 / s };
+      // The camera follows me but stops at the edge of the world: the screen never shows past the sea.
+      const fit = (centre, size, lo, hi) => (size >= hi - lo ? (lo + hi - size) / 2 : Math.max(lo, Math.min(hi - size, centre - size / 2)));
+      const cam = { x: fit(mv.x, lw / s, WORLD.x0, WORLD.x1), y: fit(mv.y, lh / s, WORLD.y0, WORLD.y1) };
+      mouse.view = { cam, css };
       const clock = fxNow();
       const [shx, shy] = fx.shake(clock);
       const tSec = clock / 1000;
 
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.fillStyle = '#1e1e24';
-      g.fillRect(0, 0, lw, lh);
       g.setTransform(s, 0, 0, s, (shx - cam.x) * s, (shy - cam.y) * s);
-      g.drawImage(groundCanvas(), 0, 0);
       const viewRect = { x0: cam.x, y0: cam.y, x1: cam.x + lw / s, y1: cam.y + lh / s };
       const visible = (x, y, m = 120) => x > viewRect.x0 - m && x < viewRect.x1 + m && y > viewRect.y0 - m && y < viewRect.y1 + m;
+      drawSea(g, viewRect, tSec);
+      g.drawImage(groundCanvas(), -GROUND_PAD, -GROUND_PAD);
+      drawRocks(g, visible);
       const broken = brokenProps();
       for (const p of MAP.props) if (visible(p.x, p.y)) drawProp(g, p, 'ground', tSec, broken.get(p.id));
       fx.drawGround(g, clock, viewRect);
@@ -365,10 +460,26 @@ export const ArenaGame = {
         v.id = id;
         if (visible(v.x, v.y, 200)) drawCar(g, v, model, color, hp, burning, tSec, true);
       }
+      // Parked cars can be pushed: smoothed too (same ids as when they drove).
       for (const [id, x, y, a, model, color, hp, burning] of snap.parked || []) {
-        if (visible(x, y, 200)) drawCar(g, { id, x, y, a }, model, color, hp, burning, tSec, false);
+        const v = smooth(carViews, id, x, y, a, blend, now);
+        v.id = id;
+        if (visible(v.x, v.y, 200)) drawCar(g, v, model, color, hp, burning, tSec, false);
       }
-      for (const map of [carViews, pedViews]) for (const [id, v] of map) if (now - v.seen > 5000) map.delete(id);
+      // Police officers out of their cars.
+      for (const [id, x, y, a, moving, firing] of snap.officers || []) {
+        const v = smooth(offViews, id, x, y, a, blend, now);
+        v.look ||= officerLook(id.length + x);
+        v.walk += moving ? dt * 9 : 0;
+        if (!visible(v.x, v.y)) continue;
+        g.save();
+        g.translate(v.x, v.y);
+        g.rotate(v.a);
+        g.scale(PED_SCALE, PED_SCALE);
+        drawPed(g, v.look, { weapon: 'pistol', moving: !!moving, phase: v.walk, firing: !!firing, seed: Math.floor(now / 70) });
+        g.restore();
+      }
+      for (const map of [carViews, pedViews, offViews]) for (const [id, v] of map) if (now - v.seen > 5000) map.delete(id);
 
       // Pickups.
       const pulse = 1 + Math.sin(now / 200) * 0.08;
@@ -413,9 +524,29 @@ export const ArenaGame = {
         g.globalAlpha = p.inv && Math.floor(now / 120) % 2 ? 0.45 : 1;
         if (p.car) {
           g.restore();
+          if (VEHICLES[p.vm]?.water && p.sp > 30 && isWater(v.x, v.y)) drawWake(g, v, Math.min(1, p.sp / 400), tSec);
           drawCar(g, { id: p.id.length, x: v.x, y: v.y, a: v.a }, p.vm, p.vc, p.vh, p.vb, tSec, true);
           g.globalAlpha = 1;
           continue;
+        } else if (isWater(v.x, v.y)) {
+          // Swimming: only the head and shoulders above the water, ripples around.
+          g.scale(PED_SCALE, PED_SCALE);
+          g.strokeStyle = 'rgba(230,250,255,.6)';
+          g.lineWidth = 1.5;
+          for (const k of [0, 0.5]) {
+            const r = 10 + ((tSec * 0.8 + k) % 1) * 12;
+            g.globalAlpha = 1 - ((tSec * 0.8 + k) % 1);
+            g.beginPath();
+            g.ellipse(0, 0, r, r * 0.85, 0, 0, Math.PI * 2);
+            g.stroke();
+          }
+          g.globalAlpha = 1;
+          g.beginPath();
+          g.arc(0, 0, 10, 0, Math.PI * 2);
+          g.clip();
+          drawPed(g, lookOfPlayer(p.id), { moving: false });
+          g.fillStyle = 'rgba(29,95,122,.45)';
+          g.fillRect(-12, -12, 24, 24);
         } else {
           g.scale(PED_SCALE, PED_SCALE);
           drawPed(g, lookOfPlayer(p.id), { weapon: p.w, moving: v.moving, phase: v.walk, firing: fx.isFiring(p.id, clock), loaded: fx.isLoaded(p.id, clock), seed: Math.floor(now / 70) });
@@ -443,7 +574,7 @@ export const ArenaGame = {
         sg.textBaseline = 'alphabetic';
         sg.lineWidth = 4;
         sg.strokeStyle = 'rgba(0,0,0,.7)';
-        const label = p.id === myId.value ? `${who.name} ${t('room.you')}` : who.name;
+        const label = (p.id === myId.value ? `${who.name} ${t('room.you')}` : who.name) + (p.wn ? ` ${'★'.repeat(p.wn)}` : '');
         const ly = p.car ? v.y - 52 : v.y - 38;
         sg.strokeText(label, v.x + 10, ly);
         sg.fillStyle = p.id === myId.value ? '#ffe066' : '#ffffff';
@@ -522,7 +653,7 @@ export const ArenaGame = {
         if (!p.al) continue;
         sg.fillStyle = p.id === myId.value ? '#ffe066' : '#ff4d6a';
         sg.beginPath();
-        sg.arc(mx + (p.x / WORLD.w) * mw, my + (p.y / WORLD.h) * mh, (p.id === myId.value ? 5 : 3.5) * dpr, 0, Math.PI * 2);
+        sg.arc(mx + ((p.x - WORLD.x0) / WORLD.w) * mw, my + ((p.y - WORLD.y0) / WORLD.h) * mh, (p.id === myId.value ? 5 : 3.5) * dpr, 0, Math.PI * 2);
         sg.fill();
       }
       updateHud(now);
@@ -580,6 +711,7 @@ export const ArenaGame = {
         view.clear();
         carViews.clear();
         pedViews.clear();
+        offViews.clear();
         fx.reset();
         feedSeen = new Set();
         brokenSeen = new Set();
@@ -590,7 +722,18 @@ export const ArenaGame = {
       } else stopLoop();
     });
 
+    // The canvas is created when the game starts: attach the mouse to it then.
+    watch(canvas, (cv, old) => {
+      old?.removeEventListener('mousemove', onMouseMove);
+      old?.removeEventListener('mouseleave', onMouseLeave);
+      old?.removeEventListener('mousedown', mouseDown);
+      cv?.addEventListener('mousemove', onMouseMove);
+      cv?.addEventListener('mouseleave', onMouseLeave);
+      cv?.addEventListener('mousedown', mouseDown);
+    });
+
     onMounted(() => {
+      window.addEventListener('mouseup', mouseUp);
       socket.on('arena', onSnap);
       window.addEventListener('keydown', keydown);
       window.addEventListener('keyup', keyup);
@@ -602,6 +745,7 @@ export const ArenaGame = {
       window.removeEventListener('keydown', keydown);
       window.removeEventListener('keyup', keyup);
       window.removeEventListener('blur', blur);
+      window.removeEventListener('mouseup', mouseUp);
       stopLoop();
     });
 
@@ -610,12 +754,15 @@ export const ArenaGame = {
     const results = computed(() => (meta.value?.results || []).map((r, i) => ({ ...r, rank: i + 1, p: person(r.id) })));
     const weaponOf = (w) => (WEAPONS[w] ? w : 'pistol');
     const weaponText = (w) => `${WEAPONS[weaponOf(w)].icon} ${t('weapon.' + weaponOf(w))}`;
-    const WITH = ['pistol', 'smg', 'shotgun', 'rocket', 'boom'];
+    const WITH = ['pistol', 'smg', 'shotgun', 'rocket', 'boom', 'water'];
     /** Who knocked me out, and how (neutral wording). */
     const koText = computed(() => {
       const ko = hud.ko;
       if (!ko) return '';
+      if (ko.how === 'arrest') return t('arena.koArrest');
+      if (ko.how === 'police') return t('arena.koPolice');
       if (ko.how === 'traffic') return t('arena.koTraffic');
+      if (ko.how === 'water' && (!ko.k || ko.k === myId.value)) return t('arena.koWater');
       if (ko.how === 'boom' && (!ko.k || ko.k === myId.value)) return t('arena.koOwnCar');
       if (!ko.k || ko.k === myId.value) return t('arena.koSelf');
       const name = person(ko.k).name;
@@ -623,7 +770,7 @@ export const ArenaGame = {
       return t('arena.koBy', { name, how: t(`arena.with.${WITH.includes(ko.how) ? ko.how : 'other'}`) });
     });
 
-    const carLabel = (me) => `🚗 ${t(VEHICLES[me.vm] ? `vehicle.${me.vm}` : 'vehicle.car')}`;
+    const carLabel = (me) => `${VEHICLES[me.vm]?.water ? '🌊' : '🚗'} ${t(VEHICLES[me.vm] ? `vehicle.${me.vm}` : 'vehicle.car')}`;
     return { canvas, wrap, minutes, meta, playing, hud, start, stop, isHost, results, person, fmt, weaponText, koText, ARENA, VEHICLES, myId, smoothRender, toggleSmooth, carLabel };
   },
   template: `
@@ -637,8 +784,12 @@ export const ArenaGame = {
         <span><kbd>←</kbd> <kbd>→</kbd> {{ $t('arena.keyTurn') }}</span>
         <span><kbd>{{ $t('arena.space') }}</kbd> {{ $t('arena.keyFire') }}</span>
         <span><kbd>{{ $t('arena.enter') }}</kbd> {{ $t('arena.keyCar') }}</span>
+        <span><kbd>🖱️</kbd> {{ $t('arena.keyMouse') }}</span>
       </div>
+      <p class="muted">{{ $t('arena.mouseHint') }}</p>
       <p class="muted">{{ $t('arena.bonus', { s: ARENA.weaponMs / 1000 }) }}</p>
+      <p class="muted">{{ $t('arena.island') }}</p>
+      <p class="muted">{{ $t('arena.police') }}</p>
 
       <div v-if="meta.status === 'done' && results.length" class="podium-wrap">
         <div class="podium">
@@ -676,6 +827,7 @@ export const ArenaGame = {
             <small v-if="hud.me.car">{{ hud.me.vb ? $t('arena.getOut') : '🔧 ' + hud.me.vh + '/' + (VEHICLES[hud.me.vm]?.hp || 0) }}</small>
             <small v-else-if="hud.me.wl">{{ Math.ceil(hud.me.wl / 1000) }} s</small></span>
           <span class="hud-kos">💥 {{ hud.me.kos }} KO</span>
+          <span v-if="hud.me.wn" class="hud-wanted" :class="{ lost: !hud.me.ws }" :title="$t(hud.me.ws ? 'arena.wantedSeen' : 'arena.wantedLost')">🚨 {{ '★'.repeat(hud.me.wn) }}<span class="off">{{ '★'.repeat(ARENA.maxWanted - hud.me.wn) }}</span></span>
         </div>
         <div class="hud-right">
           <ol class="hud-board">
@@ -691,7 +843,7 @@ export const ArenaGame = {
         </div>
         <div v-if="hud.banner" class="hud-banner">{{ hud.banner }}</div>
         <div v-if="hud.me && !hud.me.al" class="hud-ko">
-          <div class="ko-title">K.O.</div>
+          <div class="ko-title">{{ hud.ko?.how === 'arrest' ? $t('arena.arrested') : 'K.O.' }}</div>
           <div class="ko-by">{{ koText }}</div>
           <div class="ko-back">{{ $t('arena.back') }}</div>
         </div>

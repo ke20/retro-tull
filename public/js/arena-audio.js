@@ -128,6 +128,15 @@ export const sfx = {
       noise(ctx, out, { at: 0.03, dur: 1.4, type: 'bandpass', freq: 900, freqEnd: 300, q: 0.7, vol: 0.7, attack: 0.08 });
     }
   },
+  /** Something falls into the sea: a heavy plop, then the water rushing back. */
+  splash(vol = 1, pan = 0) {
+    const ctx = sound.context();
+    if (!ctx || vol < 0.02) return;
+    const out = output(ctx, 0.7 * vol, pan);
+    tone(ctx, out, { dur: 0.18, freq: 220, freqEnd: 70, vol: 0.6 });
+    noise(ctx, out, { dur: 0.25, type: 'lowpass', freq: 1800, freqEnd: 500, vol: 0.9 });
+    noise(ctx, out, { at: 0.12, dur: 0.9, type: 'bandpass', freq: 1400, freqEnd: 600, q: 0.6, vol: 0.6, attack: 0.05 });
+  },
   boom(vol = 1, pan = 0) {
     const ctx = sound.context();
     if (!ctx || vol < 0.02) return;

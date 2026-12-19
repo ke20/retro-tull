@@ -10,7 +10,7 @@ Application web temps réel pour animer une rétrospective d’équipe à distan
 
 1. 🎲 **Ice breaker**, au choix de l’animateur :
    - 🔤 **Jeu de mots** : un mot secret de 5 à 8 lettres, le même pour tous, en 7 essais, avec un podium.
-   - 🚗 **Chaos en ville** : arène multijoueur vue du ciel, dans le style des jeux d’action des années 90. Le joueur qui fait le plus de KO gagne.
+   - 🚗 **Chaos en ville** : arène multijoueur vue du ciel, dans le style des jeux d’action des années 90. La ville est sur une île, avec une promenade en bois, des plages, un port et des jet-skis. S’en prendre aux passants, voler une voiture ou attaquer la police lance la police à tes trousses. Le joueur qui fait le plus de KO gagne.
 2. ✍️ **Écriture** : chacun pose ses tickets sur un canvas infini, découpé en zones selon un thème (Speed boat, Montgolfière ou Fusée). Les tickets restent cachés aux autres.
 3. 🎡 **Exposition** : une roue tire la personne suivante, dont les tickets se retournent. L’animateur peut regrouper les tickets en piles.
 4. 📊 **Tri** : vote par réactions, avec un classement en direct.

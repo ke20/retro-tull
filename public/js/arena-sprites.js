@@ -238,6 +238,10 @@ export function playerLook(id, color) {
     shoes: SHOES[(h >>> 9) % SHOES.length],
   };
 }
+/** Police officer: dark blue uniform and cap. */
+export function officerLook(n) {
+  return { jacket: '#24406e', pants: '#1a2440', skin: SKINS[n % SKINS.length], hair: HAIRS[0], shoes: '#111111', hat: '#16223d' };
+}
 /** Look of a passer-by from its server-side look number. */
 export function pedLook(n) {
   return {
@@ -983,6 +987,44 @@ export const MODELS = {
     },
   },
 };
+// Jet ski: no wheels, a pointed hull, a long seat and handlebars. Added after the 12 road models.
+MODELS.jetski = {
+  label: 'Jet-ski',
+  L: 26, W: 11, rf: 11, rr: 4, axles: [], wheel: 0,
+  draw(g, m, c, st) {
+    g.fillStyle = st.wreck ? '#1a1615' : '#f2f2ee';
+    g.beginPath();
+    g.moveTo(26, 0);
+    g.quadraticCurveTo(14, -10, 2, -9);
+    g.lineTo(2, 9);
+    g.quadraticCurveTo(14, 10, 26, 0);
+    g.fill();
+    g.fillStyle = shade(c, 0.2);
+    g.beginPath();
+    g.moveTo(24, 0);
+    g.quadraticCurveTo(14, -6, 6, -5.5);
+    g.lineTo(6, 5.5);
+    g.quadraticCurveTo(14, 6, 24, 0);
+    g.fill();
+    glass(g, [[6, -5], [11, -4], [11, 4], [6, 5]], st, false);
+    g.fillStyle = '#1b1c20';
+    g.beginPath();
+    g.roundRect(-20, -4.5, 24, 9, 4);
+    g.fill();
+    g.fillStyle = 'rgba(255,255,255,.18)';
+    g.fillRect(-18, -3.5, 20, 1.5);
+    g.strokeStyle = '#2b2d33';
+    g.lineWidth = 2.4;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(5, -8);
+    g.lineTo(5, 8);
+    g.stroke();
+    g.fillStyle = '#2b2d33';
+    g.fillRect(-25, -8, 3, 16);
+  },
+};
+
 /** Body paints for vehicles without a forced livery (indexed by the server colour number). */
 export const CAR_PAINTS = ['#8c1c24', '#1d3557', '#e7e3d6', '#2f5d5a', '#556b2f', '#c9a227', '#5f6670', '#3f7fbf', '#d9472b'];
 
@@ -1255,10 +1297,21 @@ export function featIcon(kind) {
   } else if (kind === 'boom') {
     drawFire(g, 42, 20, 1.3, 1, 7, 26, 10);
     drawFire(g, 42, 20, 2.1, 1, 9, 20, 8);
+  } else if (kind === 'water') {
+    // Three waves: knocked out in the sea.
+    g.lineCap = 'round';
+    for (const [y, col] of [[9, '#9be7ff'], [16, '#4fc3f7'], [23, '#1e88e5']]) {
+      g.strokeStyle = col;
+      g.lineWidth = 3.5;
+      g.beginPath();
+      for (let x = 14; x <= 70; x += 2) g[x === 14 ? 'moveTo' : 'lineTo'](x, y + Math.sin(x / 5) * 3);
+      g.stroke();
+    }
   } else {
     g.translate(42, 15);
     g.scale(0.5, 0.5);
-    drawVehicle(g, MODELS[kind === 'traffic' ? 'taxi' : 'sedan'], '#8c1c24', {});
+    const police = kind === 'arrest' || kind === 'police';
+    drawVehicle(g, MODELS[kind === 'traffic' ? 'taxi' : police ? 'police' : 'sedan'], '#8c1c24', { siren: police, t: 0.2 });
   }
   const url = c.toDataURL();
   iconCache.set(kind, url);

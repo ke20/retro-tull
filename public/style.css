@@ -115,6 +115,11 @@ textarea { resize: vertical; }
 .timer.soon { background: #fff1e6; color: #c2410c; }
 .timer.over { background: var(--ko); color: #fff; animation: pulse 1s infinite; }
 .code-chip { border: 1px dashed var(--muted); background: none; border-radius: 8px; padding: 4px 8px; font-weight: 800; letter-spacing: .08em; }
+.hud-wanted { color: #ffd23f; letter-spacing: 1px; text-shadow: 0 0 6px rgba(255,60,60,.8); }
+.hud-wanted .off { color: rgba(255,255,255,.25); text-shadow: none; }
+/* The police has lost sight of me: the stars blink while it searches. */
+.hud-wanted.lost { animation: wanted-blink 0.9s steps(2, jump-none) infinite; }
+@keyframes wanted-blink { from { opacity: 1; } to { opacity: 0.35; } }
 .lang-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .lang-switch button { border: 0; background: none; padding: 4px 7px; font-size: 12px; font-weight: 800; color: var(--muted); }
 .lang-switch button.on { background: var(--ink); color: var(--card); }
@@ -522,7 +527,7 @@ textarea { resize: vertical; }
 kbd { display: inline-block; min-width: 26px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); border-bottom-width: 3px; background: #fff; font: 700 .85rem ui-monospace, monospace; text-align: center; }
 .canvas-stage .arena, .canvas-stage .arena > div:not(.arena-lobby) { position: absolute; inset: 0; }
 .arena-stage { position: absolute; inset: 0; background: #1e1e24; overflow: hidden; }
-.arena-canvas { width: 100%; height: 100%; display: block; }
+.arena-canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
 .arena-hud { position: absolute; inset: 0; pointer-events: none; color: #fff; font-weight: 700; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
 .arena-hud > * { position: absolute; }
 .hud-timer { top: 14px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.55); padding: 6px 16px; border-radius: 999px; font-size: 1.3rem; font-variant-numeric: tabular-nums; }

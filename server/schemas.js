@@ -109,4 +109,5 @@ export const commandSchema = z.discriminatedUnion('type', [
 ]);
 
 // Arena keyboard state, sent many times per second (no ack, own throttle).
-export const arenaInputSchema = z.object({ u: z.boolean(), d: z.boolean(), l: z.boolean(), r: z.boolean(), f: z.boolean(), a: z.boolean() }).strict();
+// `ma`: mouse aim angle (radians), present while the player aims with the mouse.
+export const arenaInputSchema = z.object({ u: z.boolean(), d: z.boolean(), l: z.boolean(), r: z.boolean(), f: z.boolean(), a: z.boolean(), ma: z.number().finite().min(-7).max(7).optional() }).strict();

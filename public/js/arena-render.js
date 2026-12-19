@@ -1,6 +1,6 @@
 // Drawing of the city of "Chaos en ville": textured streets and sidewalks, parks and alleys, pseudo-3D buildings
 // that lean with the camera, long shadows and a warm retro colour grade. All art is procedural and original.
-import { MAP, WORLD, ROAD, BLOCK_W, BLOCK_H, COLS, ROWS } from '/shared/arena-map.js';
+import { MAP, CITY, ROAD, BLOCK_W, BLOCK_H, COLS, ROWS, PIERS, HARBOUR, QUAY, LOOP, LINKS, BOARDWALK, PERIMETER, shoreline, outline, coastAt, roadOffsetAt, edgeAt } from '/shared/arena-map.js';
 import { drawTree, rng, circle, TAU } from './arena-sprites.js';
 
 function seeded(seed) {
@@ -12,6 +12,7 @@ function seeded(seed) {
 export const heightOf = (b) => 0.09 + b.seed * 0.11;
 const SHADOW = { x: -1.2, y: 0.9 }; // light comes from the top right
 const ASPHALT = '#3c3d41';
+const RING_CORNER = 150; // radius of the outer corners of the ring road
 
 function manhole(g, x, y) {
   g.fillStyle = '#2a2b2e';
@@ -30,35 +31,362 @@ function manhole(g, x, y) {
   }
 }
 
+// ---------- sea, drawn every frame under the island ----------
+const SEA_DEEP = '#1d5f7a';
+let waveTile = null;
+function waves() {
+  if (waveTile) return waveTile;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const r = rng(91);
+  for (let i = 0; i < 70; i++) {
+    const x = r() * 256;
+    const y = r() * 256;
+    const w = 10 + r() * 26;
+    g.strokeStyle = `rgba(210,240,255,${0.1 + r() * 0.16})`;
+    g.lineWidth = 1.5 + r() * 1.5;
+    for (const ox of [-256, 0, 256])
+      for (const oy of [-256, 0, 256]) {
+        g.beginPath();
+        g.moveTo(x + ox - w / 2, y + oy);
+        g.quadraticCurveTo(x + ox, y + oy - 4, x + ox + w / 2, y + oy);
+        g.stroke();
+      }
+  }
+  waveTile = c;
+  return c;
+}
+/** Deep blue with two layers of drifting wavelets over the visible part of the world. */
+export function drawSea(g, view, tSec) {
+  const m = 40; // room for the camera shake
+  g.fillStyle = SEA_DEEP;
+  g.fillRect(view.x0 - m, view.y0 - m, view.x1 - view.x0 + 2 * m, view.y1 - view.y0 + 2 * m);
+  for (const [speed, alpha, scale] of [[9, 0.9, 1], [-6, 0.5, 1.7]]) {
+    const pat = g.createPattern(waves(), 'repeat');
+    pat.setTransform(new DOMMatrix().translateSelf(tSec * speed, tSec * speed * 0.4).scaleSelf(scale, scale));
+    g.globalAlpha = alpha;
+    g.fillStyle = pat;
+    g.fillRect(view.x0 - m, view.y0 - m, view.x1 - view.x0 + 2 * m, view.y1 - view.y0 + 2 * m);
+  }
+  g.globalAlpha = 1;
+}
+
+/** Palm seen from above: fronds in a star around a small crown. */
+function drawPalm(g, x, y, R, seed) {
+  const r = rng(seed);
+  g.fillStyle = 'rgba(0,0,0,.28)';
+  g.beginPath();
+  g.ellipse(x - R * 0.55, y + R * 0.5, R * 0.95, R * 0.8, 0, 0, TAU);
+  g.fill();
+  const n = 7 + Math.floor(r() * 3);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * TAU + r() * 0.4;
+    const len = R * (0.85 + r() * 0.3);
+    for (const [col, wd] of [['#1f4d1c', 7], ['#3f8a2c', 4.5], ['#78b847', 1.6]]) {
+      g.strokeStyle = col;
+      g.lineWidth = wd;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(x + Math.cos(a + 0.25) * len * 0.6, y + Math.sin(a + 0.25) * len * 0.6, x + Math.cos(a) * len, y + Math.sin(a) * len);
+      g.stroke();
+    }
+  }
+  g.fillStyle = '#6b4a2b';
+  circle(g, x, y, 5);
+  g.fill();
+}
+
+/** Rock in the sea: a grey boulder with a ring of foam. */
+function drawRock(g, rk) {
+  const r = rng(rk.seed);
+  g.fillStyle = 'rgba(230,248,255,.35)';
+  circle(g, rk.x, rk.y, rk.r + 9);
+  g.fill();
+  g.fillStyle = 'rgba(0,0,0,.3)';
+  circle(g, rk.x - 6, rk.y + 6, rk.r);
+  g.fill();
+  const pts = [];
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * TAU;
+    const d = rk.r * (0.8 + r() * 0.25);
+    pts.push([rk.x + Math.cos(a) * d, rk.y + Math.sin(a) * d]);
+  }
+  const gr = g.createRadialGradient(rk.x - rk.r * 0.4, rk.y - rk.r * 0.4, 2, rk.x, rk.y, rk.r);
+  gr.addColorStop(0, '#a9a59c');
+  gr.addColorStop(1, '#56534e');
+  g.fillStyle = gr;
+  g.beginPath();
+  g.moveTo(...pts[0]);
+  for (const p of pts.slice(1)) g.lineTo(...p);
+  g.closePath();
+  g.fill();
+}
+
+/** Beach umbrella and towel, seen from above. */
+function drawParasol(g, x, y, seed) {
+  const r = rng(seed);
+  const cols = [['#e84a5f', '#f7f3e8'], ['#2a9d8f', '#f7f3e8'], ['#f4a261', '#264653'], ['#3d5a80', '#ffd166']][Math.floor(r() * 4)];
+  g.save();
+  g.translate(x + 26, y + 6);
+  g.rotate(r() * TAU);
+  g.fillStyle = ['#ffd166', '#90e0ef', '#ff8fab'][Math.floor(r() * 3)];
+  g.fillRect(-9, -20, 18, 40);
+  g.restore();
+  g.fillStyle = 'rgba(0,0,0,.25)';
+  circle(g, x - 8, y + 8, 24);
+  g.fill();
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = cols[i % 2];
+    g.beginPath();
+    g.moveTo(x, y);
+    g.arc(x, y, 24, (i / 8) * TAU, ((i + 1) / 8) * TAU);
+    g.closePath();
+    g.fill();
+  }
+}
+
+/** Shallow water, beaches and quay: the island outline, around the city. */
+function drawCoast(g, rnd) {
+  const shore = shoreline();
+  const path = () => {
+    g.beginPath();
+    g.moveTo(...shore[0]);
+    for (const p of shore.slice(1)) g.lineTo(...p);
+    g.closePath();
+  };
+  g.lineJoin = 'round';
+  // Shallow water: lighter bands along the shore.
+  for (const [w, col] of [[200, 'rgba(64,170,190,.22)'], [120, 'rgba(90,200,205,.28)'], [50, 'rgba(140,225,215,.35)']]) {
+    path();
+    g.strokeStyle = col;
+    g.lineWidth = w;
+    g.stroke();
+  }
+  // Sand with grain, wet sand and foam at the water line.
+  path();
+  g.fillStyle = '#e3cf9a';
+  g.fill();
+  g.save();
+  path();
+  g.clip();
+  for (let i = 0; i < 40000; i++) {
+    g.fillStyle = rnd() < 0.5 ? 'rgba(150,120,70,.18)' : 'rgba(255,250,230,.25)';
+    g.fillRect(-400 + rnd() * (CITY.w + 800), -400 + rnd() * (CITY.h + 800), 1.5, 1.5);
+  }
+  path();
+  g.strokeStyle = 'rgba(160,130,80,.45)';
+  g.lineWidth = 26;
+  g.stroke();
+  // Harbour: concrete quay with a yellow edge, bollards, and the quay wall.
+  g.fillStyle = '#8f8c86';
+  g.fillRect(HARBOUR.x0, CITY.h, HARBOUR.x1 - HARBOUR.x0, QUAY);
+  for (let x = HARBOUR.x0; x < HARBOUR.x1; x += 48) {
+    g.fillStyle = `rgba(0,0,0,${0.04 + rnd() * 0.08})`;
+    g.fillRect(x, CITY.h, 47, QUAY);
+  }
+  g.restore();
+  g.fillStyle = '#e0b43a';
+  g.fillRect(HARBOUR.x0, CITY.h + QUAY - 9, HARBOUR.x1 - HARBOUR.x0, 5);
+  for (let x = HARBOUR.x0 + 40; x < HARBOUR.x1 - 20; x += 120) {
+    g.fillStyle = '#2b2b2e';
+    circle(g, x, CITY.h + QUAY - 16, 5);
+    g.fill();
+  }
+  path();
+  g.strokeStyle = 'rgba(255,255,255,.75)';
+  g.lineWidth = 4;
+  g.setLineDash([22, 9, 6, 12]);
+  g.stroke();
+  g.setLineDash([]);
+  // Piers: wooden planks on posts.
+  for (const pr of PIERS) {
+    g.fillStyle = 'rgba(0,0,0,.3)';
+    g.fillRect(pr.x - 6, pr.y + 8, pr.w, pr.h);
+    g.fillStyle = '#8a6a45';
+    g.fillRect(pr.x, pr.y, pr.w, pr.h);
+    g.strokeStyle = 'rgba(40,25,10,.5)';
+    g.lineWidth = 1.5;
+    for (let y = pr.y + 8; y < pr.y + pr.h; y += 9) {
+      g.beginPath();
+      g.moveTo(pr.x, y);
+      g.lineTo(pr.x + pr.w, y);
+      g.stroke();
+    }
+    g.fillStyle = '#4a3622';
+    for (let y = pr.y + 30; y < pr.y + pr.h; y += 60) for (const x of [pr.x + 3, pr.x + pr.w - 3]) {
+      circle(g, x, y, 4);
+      g.fill();
+    }
+  }
+  // Promenade: a concrete strip along the outer side of the ring road, round at the corners like the road.
+  g.fillStyle = '#b5b0a5';
+  g.beginPath();
+  g.roundRect(-24, -24, CITY.w + 48, CITY.h + 48, RING_CORNER + 24);
+  g.fill();
+  // Dune grass on the verge between the promenade and the coast road.
+  const r = rng(5);
+  for (let i = 0; i < 900; i++) {
+    const p = r() * PERIMETER;
+    const e = edgeAt(p);
+    const room = roadOffsetAt(p) - BOARDWALK.half - 34;
+    if (room < 20) continue;
+    const d = 30 + r() * room;
+    const x = e.x + e.nx * d;
+    const y = e.y + e.ny * d;
+    if (y > CITY.h && x > HARBOUR.x0 && x < HARBOUR.x1) continue; // no grass on the quay
+    g.strokeStyle = r() < 0.5 ? 'rgba(110,130,60,.7)' : 'rgba(150,160,80,.6)';
+    g.lineWidth = 1.5;
+    for (let k = 0; k < 4; k++) {
+      const a = -Math.PI / 2 + (r() - 0.5) * 1.6;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7);
+      g.stroke();
+    }
+  }
+  drawBoardwalk(g);
+  // Beach life on the sea side of the boardwalk, palms.
+  for (let i = 0; i < 40; i++) {
+    const p = r() * PERIMETER;
+    const e = edgeAt(p);
+    const from = roadOffsetAt(p) + BOARDWALK.half + 45;
+    const to = coastAt(p) - 45;
+    if (to - from < 20) continue;
+    const d = from + r() * (to - from);
+    const x = e.x + e.nx * d;
+    const y = e.y + e.ny * d;
+    if (MAP.palms.some((pl) => Math.hypot(pl.x - x, pl.y - y) < 60)) continue;
+    drawParasol(g, x, y, i + 1);
+  }
+  for (const p of MAP.palms) drawPalm(g, p.x, p.y, p.r, p.seed);
+}
+
+/** Wooden boardwalk for walkers: grey planks across, edge beams, posts with a rope, and wooden paths to the city. */
+function drawBoardwalk(g) {
+  const H = BOARDWALK.half;
+  const WOOD = '#ab9a80';
+  const r = rng(23);
+  const loop = (pts) => {
+    g.moveTo(...pts[0]);
+    for (const p of pts.slice(1)) g.lineTo(...p);
+    g.closePath();
+  };
+  const planks = (x0, y0, ux, uy, len, half) => {
+    // Planks across the direction (ux, uy), every 7 px, each with its own shade.
+    for (let d = 0; d < len; d += 7) {
+      const cx = x0 + ux * d;
+      const cy = y0 + uy * d;
+      g.strokeStyle = `rgba(${r() < 0.5 ? '255,250,240' : '40,30,20'},${0.05 + r() * 0.1})`;
+      g.lineWidth = 6;
+      g.beginPath();
+      g.moveTo(cx - uy * half, cy + ux * half);
+      g.lineTo(cx + uy * half, cy - ux * half);
+      g.stroke();
+      g.strokeStyle = 'rgba(60,45,30,.45)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(cx - uy * half, cy + ux * half);
+      g.lineTo(cx + uy * half, cy - ux * half);
+      g.stroke();
+    }
+  };
+  // Paths from the promenade to the boardwalk.
+  for (const l of LINKS) {
+    const len = l.len - 24;
+    const x0 = l.x + l.nx * 24;
+    const y0 = l.y + l.ny * 24;
+    g.fillStyle = 'rgba(0,0,0,.2)';
+    g.fillRect(Math.min(x0, x0 + l.nx * len) - (l.ny ? 15 : 0) - 3, Math.min(y0, y0 + l.ny * len) - (l.nx ? 15 : 0) + 4, l.ny ? 30 : len, l.nx ? 30 : len);
+    g.fillStyle = WOOD;
+    g.fillRect(Math.min(x0, x0 + l.nx * len) - (l.ny ? 15 : 0), Math.min(y0, y0 + l.ny * len) - (l.nx ? 15 : 0), l.ny ? 30 : len, l.nx ? 30 : len);
+    planks(x0, y0, l.nx, l.ny, len, 15);
+  }
+  g.lineJoin = 'round';
+  g.beginPath();
+  loop(LOOP.pts);
+  g.strokeStyle = 'rgba(0,0,0,.2)';
+  g.lineWidth = 2 * H + 8;
+  g.stroke();
+  g.strokeStyle = WOOD;
+  g.lineWidth = 2 * H;
+  g.stroke();
+  for (let s = 0; s < LOOP.length; s += 7) {
+    const q = LOOP.at(s);
+    planks(q.x, q.y, Math.cos(q.a), Math.sin(q.a), 1, H);
+  }
+  // Edge beams, then posts every 70 px on both sides, linked by a rope.
+  for (const side of [-1, 1]) {
+    g.beginPath();
+    loop(outline((p) => roadOffsetAt(p) + side * (H - 1.5), 10));
+    g.strokeStyle = '#6f5d46';
+    g.lineWidth = 3;
+    g.stroke();
+    g.beginPath();
+    loop(outline((p) => roadOffsetAt(p) + side * (H + 7), 10));
+    g.strokeStyle = 'rgba(70,55,40,.55)';
+    g.lineWidth = 1.2;
+    g.stroke();
+  }
+  for (let s = 0; s < LOOP.length; s += 70) {
+    const q = LOOP.at(s);
+    for (const side of [-1, 1]) {
+      const x = q.x - Math.sin(q.a) * side * (H + 7);
+      const y = q.y + Math.cos(q.a) * side * (H + 7);
+      g.fillStyle = 'rgba(0,0,0,.3)';
+      g.fillRect(x - 6, y - 1, 7, 7);
+      g.fillStyle = '#5c4a36';
+      g.fillRect(x - 3.5, y - 3.5, 7, 7);
+      g.fillStyle = 'rgba(255,255,255,.18)';
+      g.fillRect(x - 3.5, y - 3.5, 7, 2);
+    }
+  }
+}
+
+/** Rocks lie far out at sea, past the ground canvas: drawn every frame (there are only a few). */
+export function drawRocks(g, visible) {
+  for (const rk of MAP.rocks) if (visible(rk.x, rk.y, rk.r + 20)) drawRock(g, rk);
+}
+
 // ---------- ground, drawn once ----------
+/** The ground canvas covers the city plus this margin on each side (beaches, piers, shallow water). */
+export const GROUND_PAD = 520;
 let ground = null;
 export function groundCanvas() {
   if (ground) return ground;
   const c = document.createElement('canvas');
-  c.width = WORLD.w;
-  c.height = WORLD.h;
+  c.width = CITY.w + 2 * GROUND_PAD;
+  c.height = CITY.h + 2 * GROUND_PAD;
   const g = c.getContext('2d');
+  g.translate(GROUND_PAD, GROUND_PAD);
   const rnd = seeded(0.731);
+  drawCoast(g, rnd);
+  // The city with round corners: its outer streets (the ring road) turn in a curve.
+  g.save();
+  g.beginPath();
+  g.roundRect(0, 0, CITY.w, CITY.h, RING_CORNER);
+  g.clip();
 
   // Asphalt: dark grey with grain, oil stains and cracks.
   g.fillStyle = ASPHALT;
-  g.fillRect(0, 0, WORLD.w, WORLD.h);
+  g.fillRect(0, 0, CITY.w, CITY.h);
   for (let i = 0; i < 60000; i++) {
     const v = rnd();
     g.fillStyle = v < 0.5 ? `rgba(0,0,0,${0.08 + rnd() * 0.1})` : `rgba(255,255,255,${0.03 + rnd() * 0.05})`;
-    g.fillRect(rnd() * WORLD.w, rnd() * WORLD.h, 1.5 + rnd() * 1.5, 1.5 + rnd());
+    g.fillRect(rnd() * CITY.w, rnd() * CITY.h, 1.5 + rnd() * 1.5, 1.5 + rnd());
   }
   for (let i = 0; i < 90; i++) {
     g.fillStyle = `rgba(8,8,12,${0.12 + rnd() * 0.18})`;
     g.beginPath();
-    g.ellipse(rnd() * WORLD.w, rnd() * WORLD.h, 8 + rnd() * 22, 5 + rnd() * 12, rnd() * 3, 0, TAU);
+    g.ellipse(rnd() * CITY.w, rnd() * CITY.h, 8 + rnd() * 22, 5 + rnd() * 12, rnd() * 3, 0, TAU);
     g.fill();
   }
   g.strokeStyle = 'rgba(0,0,0,.35)';
   g.lineWidth = 1.2;
   for (let i = 0; i < 160; i++) {
-    let x = rnd() * WORLD.w;
-    let y = rnd() * WORLD.h;
+    let x = rnd() * CITY.w;
+    let y = rnd() * CITY.h;
     g.beginPath();
     g.moveTo(x, y);
     for (let j = 0; j < 5; j++) {
@@ -75,9 +403,9 @@ export function groundCanvas() {
   // Tyre wear in the middle of each lane.
   g.fillStyle = 'rgba(0,0,0,.09)';
   for (let c2 = 0; c2 <= COLS; c2++)
-    for (const f of [0.14, 0.36, 0.64, 0.86]) for (const o of [-12, 12]) g.fillRect(streetX(c2) + ROAD * f + o - 4, 0, 8, WORLD.h);
+    for (const f of [0.14, 0.36, 0.64, 0.86]) for (const o of [-12, 12]) g.fillRect(streetX(c2) + ROAD * f + o - 4, 0, 8, CITY.h);
   for (let r = 0; r <= ROWS; r++)
-    for (const f of [0.14, 0.36, 0.64, 0.86]) for (const o of [-12, 12]) g.fillRect(0, streetY(r) + ROAD * f + o - 4, WORLD.w, 8);
+    for (const f of [0.14, 0.36, 0.64, 0.86]) for (const o of [-12, 12]) g.fillRect(0, streetY(r) + ROAD * f + o - 4, CITY.w, 8);
 
   // Lane markings: dashed white lane dividers, double yellow centre line.
   g.lineCap = 'butt';
@@ -89,10 +417,10 @@ export function groundCanvas() {
       g.beginPath();
       if (vertical) {
         g.moveTo(pos + o, 0);
-        g.lineTo(pos + o, WORLD.h);
+        g.lineTo(pos + o, CITY.h);
       } else {
         g.moveTo(0, pos + o);
-        g.lineTo(WORLD.w, pos + o);
+        g.lineTo(CITY.w, pos + o);
       }
       g.stroke();
     };
@@ -118,14 +446,14 @@ export function groundCanvas() {
       for (let k = 0; k < 8; k++) {
         const o = 10 + k * 19;
         if (y > 0) g.fillRect(x + o, y - 44, 11, 40);
-        if (y + ROAD < WORLD.h) g.fillRect(x + o, y + ROAD + 4, 11, 40);
+        if (y + ROAD < CITY.h) g.fillRect(x + o, y + ROAD + 4, 11, 40);
         if (x > 0) g.fillRect(x - 44, y + o, 40, 11);
-        if (x + ROAD < WORLD.w) g.fillRect(x + ROAD + 4, y + o, 40, 11);
+        if (x + ROAD < CITY.w) g.fillRect(x + ROAD + 4, y + o, 40, 11);
       }
       if (y > 0) g.fillRect(x + ROAD / 2 + 6, y - 54, ROAD / 2 - 12, 6);
-      if (y + ROAD < WORLD.h) g.fillRect(x + 6, y + ROAD + 48, ROAD / 2 - 12, 6);
+      if (y + ROAD < CITY.h) g.fillRect(x + 6, y + ROAD + 48, ROAD / 2 - 12, 6);
       if (x > 0) g.fillRect(x - 54, y + 6, 6, ROAD / 2 - 12);
-      if (x + ROAD < WORLD.w) g.fillRect(x + ROAD + 48, y + ROAD / 2 + 6, 6, ROAD / 2 - 12);
+      if (x + ROAD < CITY.w) g.fillRect(x + ROAD + 48, y + ROAD / 2 + 6, 6, ROAD / 2 - 12);
       if (rnd() < 0.45 && y > 160) {
         g.save();
         g.translate(x + ROAD * 0.72, y - 92);
@@ -141,7 +469,7 @@ export function groundCanvas() {
   // Worn paint.
   for (let i = 0; i < 30000; i++) {
     g.fillStyle = 'rgba(60,61,65,.55)';
-    g.fillRect(rnd() * WORLD.w, rnd() * WORLD.h, 1.5, 1.5);
+    g.fillRect(rnd() * CITY.w, rnd() * CITY.h, 1.5, 1.5);
   }
 
   // Building shadows on the ground (long, to the bottom left).
@@ -271,6 +599,7 @@ export function groundCanvas() {
     g.strokeRect(p.x + 5, p.y + 5, p.w - 10, p.h - 10);
   }
   for (const [i, t] of MAP.trees.entries()) drawTree(g, t.x, t.y, t.r, i + 1);
+  g.restore();
   ground = c;
   return c;
 }

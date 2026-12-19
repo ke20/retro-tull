@@ -1,7 +1,7 @@
 // Client-side effects of "Chaos en ville", rebuilt from the server snapshots: bodies on the ground, burning wrecks,
 // explosions, scorch marks, tracers, shell casings, impacts and rocket smoke. Pure decoration: the server stays
 // the only authority on the game. Times are local (performance.now()).
-import { hitsSolid, WEAPONS } from '/shared/arena-map.js';
+import { hitsSolid, isWater, WEAPONS } from '/shared/arena-map.js';
 import { MODELS, CAR_PAINTS, drawCorpse, drawVehicle, drawFire, drawSmoke, explosionGround, explosionAir, drawRocketProjectile, hash, clamp, easeOut, circle, WIND, PED_SCALE } from './arena-sprites.js';
 
 const CORPSE_MS = 20_000;
@@ -12,6 +12,7 @@ const CASING_MS = 15_000;
 const MAX_CASINGS = 160;
 const PUFF_MS = 1400;
 const IMPACT_MS = 90;
+const SPLASH_MS = 1100;
 
 const inView = (v, x, y, m = 200) => x > v.x0 - m && x < v.x1 + m && y > v.y0 - m && y < v.y1 + m;
 
@@ -28,6 +29,7 @@ export class ArenaFx {
     this.casings = [];
     this.puffs = [];
     this.impacts = [];
+    this.splashes = [];
     this.bullets = [];
     this.bulletsAt = 0;
     this.flashUntil = new Map();
@@ -52,6 +54,7 @@ export class ArenaFx {
       const at = now - (ctx.serverNow - f.at);
       if (f.kind === 'boom') this.onBoom(f, at, snap, ctx);
       else if (f.kind === 'ko') this.onKo(f, at, snap, ctx);
+      else if (f.kind === 'splash') this.onSplash(f, at);
     }
     if (this.seen.size > 400) this.seen = new Set([...this.seen].slice(-200));
 
@@ -71,7 +74,7 @@ export class ArenaFx {
           best = i;
         }
       });
-      const shooter = ctx.view.get(b.owner);
+      const shooter = ctx.view.get(b.owner) || ctx.officers.get(b.owner);
       if (best >= 0) {
         used.add(best);
         b.dx = (b.x - prev[best].x) / bd;
@@ -100,7 +103,12 @@ export class ArenaFx {
     this.bullets = cur;
     this.bulletsAt = now;
     // Wrecks come from the server: they block the way for 30 s.
-    this.wrecks = (snap.wrecks || []).map(([id, x, y, a, model, color, wat]) => ({ id, x, y, a, model: MODELS[model], color: CAR_PAINTS[color % CAR_PAINTS.length], at: now - (ctx.serverNow - wat), seed: id % 997 }));
+    // Wrecks can be pushed: they glide from where they were drawn to the new position (see smoothWrecks).
+    const before = new Map(this.wrecks.map((w) => [w.id, w]));
+    this.wrecks = (snap.wrecks || []).map(([id, x, y, a, model, color, wat]) => {
+      const o = before.get(id);
+      return { id, x: o ? o.x : x, y: o ? o.y : y, a: o ? o.a : a, tx: x, ty: y, ta: a, model: MODELS[model], color: CAR_PAINTS[color % CAR_PAINTS.length], at: now - (ctx.serverNow - wat), seed: id % 997 };
+    });
     if (this.puffs.length > 400) this.puffs.splice(0, this.puffs.length - 400);
     this.cleanup(now);
     return this.events;
@@ -140,7 +148,18 @@ export class ArenaFx {
     }
   }
 
+  onSplash(f, at) {
+    this.events.push({ type: 'splash', x: f.x, y: f.y });
+    this.splashes.push({ x: f.x, y: f.y, at, seed: (f.x * 3 + f.y) % 997 });
+  }
+
   onKo(f, at, snap, ctx) {
+    // Knocked out in the sea: a splash, no body left floating.
+    if (isWater(f.x, f.y)) {
+      this.events.push({ type: 'ko', x: f.x, y: f.y, victim: snap.players.find((p) => !p.al && ctx.view.get(p.id) && Math.hypot(ctx.view.get(p.id).x - f.x, ctx.view.get(p.id).y - f.y) < 80)?.id || null });
+      this.splashes.push({ x: f.x, y: f.y, at, seed: (f.x + f.y) % 997 });
+      return;
+    }
     let victim = null;
     let bd = 80;
     for (const p of snap.players) {
@@ -152,8 +171,9 @@ export class ArenaFx {
         victim = { id: p.id, look: ctx.lookOfPlayer(p.id), weapon: p.car ? null : p.w };
       }
     }
-    const alivePeds = new Set((snap.peds || []).map((p) => p[0]));
-    for (const [id, pd] of ctx.peds) {
+    // Passers-by and police officers who just went down.
+    const alivePeds = new Set([...(snap.peds || []), ...(snap.officers || [])].map((p) => p[0]));
+    for (const [id, pd] of [...ctx.peds, ...ctx.officers]) {
       if (alivePeds.has(id) || pd.down) continue;
       const d = Math.hypot(pd.x - f.x, pd.y - f.y);
       if (d < bd) {
@@ -187,6 +207,7 @@ export class ArenaFx {
     this.casings = this.casings.filter((c) => now - c.at < CASING_MS);
     this.puffs = this.puffs.filter((p) => now - p.at < PUFF_MS);
     this.impacts = this.impacts.filter((p) => now - p.at < IMPACT_MS);
+    this.splashes = this.splashes.filter((p) => now - p.at < SPLASH_MS);
   }
 
   /** Camera shake offset in world px. */
@@ -206,10 +227,22 @@ export class ArenaFx {
     return now - (this.lastShot.get(id) || -1e9) > 700;
   }
 
+  /** Wrecks move towards their last server position, like the cars. */
+  smoothWrecks(now) {
+    const k = 1 - Math.exp((-(now - (this.wrecksDrawnAt || now)) / 1000) * 14);
+    this.wrecksDrawnAt = now;
+    for (const w of this.wrecks) {
+      w.x += (w.tx - w.x) * k;
+      w.y += (w.ty - w.y) * k;
+      w.a += Math.atan2(Math.sin(w.ta - w.a), Math.cos(w.ta - w.a)) * k;
+    }
+  }
+
   /** Under the people and cars: scorch marks and debris, casings, bodies, wrecks. */
   drawGround(g, now, view) {
+    this.smoothWrecks(now);
     for (const b of this.booms) {
-      if (!inView(view, b.x, b.y)) continue;
+      if (!inView(view, b.x, b.y) || isWater(b.x, b.y)) continue; // no scorch mark on the sea
       const t = (now - b.at) / 1000;
       if (t < 0) continue;
       g.save();
@@ -262,6 +295,27 @@ export class ArenaFx {
 
   /** Over everything in the world: tracers, rockets, sparks, fire, smoke, explosions. */
   drawAir(g, now, view, speedOf) {
+    // Splashes: foam rings spreading out, and drops thrown up then falling back.
+    for (const s of this.splashes) {
+      const k = (now - s.at) / SPLASH_MS;
+      if (k < 0 || !inView(view, s.x, s.y)) continue;
+      g.strokeStyle = `rgba(235,250,255,${0.8 * (1 - k)})`;
+      for (const [d, w] of [[0, 4], [0.25, 2.5]]) {
+        const r = 10 + easeOut(clamp(k - d, 0, 1)) * 60;
+        g.lineWidth = w;
+        g.beginPath();
+        g.ellipse(s.x, s.y, r, r * 0.8, 0, 0, Math.PI * 2);
+        g.stroke();
+      }
+      g.fillStyle = `rgba(220,245,255,${0.9 * (1 - k)})`;
+      for (let i = 0; i < 14; i++) {
+        const a = hash(s.seed + i) * Math.PI * 2;
+        const d = 8 + k * (30 + hash(s.seed + i * 7) * 40);
+        const up = Math.sin(Math.min(1, k * 1.6) * Math.PI) * 26;
+        circle(g, s.x + Math.cos(a) * d, s.y + Math.sin(a) * d * 0.8 - up, 2.2 * (1 - k) + 0.8);
+        g.fill();
+      }
+    }
     const dt = Math.min(0.07, (now - this.bulletsAt) / 1000);
     g.save();
     g.globalCompositeOperation = 'lighter';

@@ -10,7 +10,7 @@ A real-time web app to run a team retrospective online. People join with a link 
 
 1. 🎲 **Ice breaker**. The host picks one game:
    - 🔤 **Word game**: everyone looks for the same secret word of 5 to 8 letters, in 7 tries. A podium shows the winners.
-   - 🚗 **City chaos**: a multiplayer arena seen from above, in the style of 90s action games. The player with the most knockouts wins.
+   - 🚗 **City chaos**: a multiplayer arena seen from above, in the style of 90s action games. The city is on an island, with a wooden boardwalk, beaches, a harbour and jet skis. Hurting passers-by, stealing cars or attacking the police brings the police after you. The player with the most knockouts wins.
 2. ✍️ **Writing**: each person puts tickets on an infinite canvas. The canvas has zones that depend on a theme (Speed boat, Hot-air balloon or Rocket). Other people cannot read the tickets yet.
 3. 🎡 **Presentation**: a wheel picks the next person, and their tickets turn face up. The host can group tickets into piles.
 4. 📊 **Voting**: people vote with reactions. The ranking updates live.
